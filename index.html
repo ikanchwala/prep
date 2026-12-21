@@ -977,6 +977,44 @@ function parseSalesCSV(text){
   return {out,n};
 }
 
+/* ===== Owner PIN lock: PAR changes are owner-only ===== */
+const LOCKED_ACTS=new Set(['applyallsugg','applysugg','saveitem','delitem','saveoverride','restoreall']);
+async function pinHash(t){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('rosatis-pin:'+t));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}
+function ownerUnlocked(){try{return +sessionStorage.getItem('ownerUntil')>Date.now();}catch(e){return false;}}
+function pinPrompt(title){return new Promise(res=>{
+  const o=document.createElement('div');
+  o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px';
+  o.innerHTML='<div style="background:#221c19;border:1px solid #3a302b;border-radius:16px;padding:22px;width:100%;max-width:320px;text-align:center;color:#f3e9dc;font-family:inherit">'
+   +'<div style="font-size:28px;margin-bottom:6px">🔒</div>'
+   +'<div style="font-weight:700;margin-bottom:14px;letter-spacing:.5px">'+title+'</div>'
+   +'<input id="ownerPinIn" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="off" style="width:100%;font-size:28px;text-align:center;letter-spacing:12px;padding:12px;border-radius:10px;border:1px solid #4a3d36;background:#15110f;color:#fff;box-sizing:border-box">'
+   +'<div style="display:flex;gap:10px;margin-top:16px"><button id="ownerPinNo" style="flex:1;padding:12px;border-radius:10px;border:1px solid #4a3d36;background:transparent;color:#cbb;font-weight:700">Cancel</button>'
+   +'<button id="ownerPinYes" style="flex:1;padding:12px;border-radius:10px;border:0;background:#c8102e;color:#fff;font-weight:700">Unlock</button></div></div>';
+  document.body.appendChild(o);
+  const inp=o.querySelector('#ownerPinIn');setTimeout(()=>inp.focus(),50);
+  const done=v=>{o.remove();res(v);};
+  o.querySelector('#ownerPinNo').onclick=()=>done(null);
+  o.querySelector('#ownerPinYes').onclick=()=>done(inp.value);
+  inp.onkeydown=e=>{if(e.key==='Enter')done(inp.value);};
+  inp.oninput=()=>{inp.value=inp.value.replace(/\D/g,'').slice(0,5);if(inp.value.length===5)done(inp.value);};
+});}
+async function requireOwner(){
+  if(ownerUnlocked())return true;
+  S.settings=S.settings||{};
+  const h=S.settings.ownerPinHash;
+  if(!h){
+    if(!/[?&]owner\b/.test(location.search)){toast('🔒 PAR changes are owner-only');return false;}
+    const p=await pinPrompt('Set your 5-digit owner PIN');
+    if(!/^\d{5}$/.test(p||'')){toast('PIN must be 5 digits');return false;}
+    S.settings.ownerPinHash=await pinHash(p);log('Owner PIN set');saveState();toast('Owner PIN saved');
+  } else {
+    const p=await pinPrompt('Owner PIN to change PARs');
+    if(p==null)return false;
+    if(await pinHash(p)!==h){toast('Wrong PIN');return false;}
+  }
+  try{sessionStorage.setItem('ownerUntil',String(Date.now()+15*60000));}catch(e){}
+  return true;
+}
 const ACTIONS={
   mine(){ui.mine=!ui.mine;render();},
   start(el){const e=entryById(el.dataset.id);if(!e)return;
@@ -1144,7 +1182,7 @@ function bind(){
   document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{ui.cat=b.dataset.cat;render();});
   document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{ui.range=parseInt(b.dataset.range);render();});
   document.querySelectorAll('[data-sheet]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openSheet(b.dataset.sheet,b.dataset.id);});
-  document.querySelectorAll('[data-act]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();ACTIONS[b.dataset.act]?.(b);});
+  document.querySelectorAll('[data-act]').forEach(b=>b.onclick=async ev=>{ev.stopPropagation();const a=b.dataset.act;if(LOCKED_ACTS.has(a)&&!(await requireOwner()))return;ACTIONS[a]?.(b);});
   document.querySelectorAll('[data-opt]').forEach(b=>b.onclick=()=>{
     b.parentElement.querySelectorAll('.opt').forEach(o=>o.classList.remove('on'));b.classList.add('on');});
   document.querySelectorAll('[data-step]').forEach(b=>b.onclick=()=>{
